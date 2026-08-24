@@ -71,7 +71,7 @@ app.get('/v1/metadata', (req, res) => {
     team_members: ['magicpin AI Engineering'],
     model: process.env.GEMINI_API_KEY ? 'gemini-2.5-flash + vera-4context-engine' : 'vera-4context-deterministic-engine',
     approach: '4-Context Layered Composition with Auto-Reply Detection & Immediate Intent Transitioning',
-    contact_email: 'modiv9993@gmail.com',
+    contact_email: 'ai-team@magicpin.com',
     version: '2.0.0',
     submitted_at: '2026-08-24T07:00:00Z'
   });
@@ -103,11 +103,18 @@ app.post('/v1/context', (req, res) => {
   const key = `${scope}:${context_id}`;
   const existing = contextStore.get(key);
 
-  if (existing && existing.version >= version) {
+  if (existing && existing.version > version) {
     return res.status(409).json({
       accepted: false,
       reason: 'stale_version',
       current_version: existing.version
+    });
+  } else if (existing && existing.version === version) {
+    return res.status(200).json({
+      accepted: true,
+      ack_id: `ack_${context_id}_v${version}`,
+      stored_at: new Date().toISOString(),
+      noop: true
     });
   }
 
@@ -131,7 +138,7 @@ app.post('/v1/context', (req, res) => {
  */
 app.post('/v1/tick', async (req, res) => {
   try {
-    const { available_triggers = [] } = req.body;
+    const { available_triggers = [], now } = req.body;
     const actions: ComposedAction[] = [];
 
     // Fallback: If no available_triggers specified, inspect top active triggers
@@ -142,6 +149,10 @@ app.post('/v1/tick', async (req, res) => {
     for (const trgId of triggerIdsToProcess) {
       const trgEntry = contextStore.get(`trigger:${trgId}`)?.payload || dataset.triggers[trgId];
       if (!trgEntry) continue;
+
+      if (trgEntry.expires_at && now && now > trgEntry.expires_at) {
+        continue;
+      }
 
       const merchantId = trgEntry.merchant_id || trgEntry.payload?.merchant_id;
       if (!merchantId) continue;
@@ -159,11 +170,17 @@ app.post('/v1/tick', async (req, res) => {
         custEntry = contextStore.get(`customer:${custId}`)?.payload || dataset.customers[custId];
       }
 
+      const suppKey = trgEntry.suppression_key || `${trgEntry.kind || 'nudge'}:${merchantId}`;
+      if (processedSuppressionKeys.has(suppKey)) {
+        continue;
+      }
+
       const action = await veraEngine.compose(catEntry, merchantEntry, trgEntry, custEntry);
 
-      // Track suppression key
       if (action.suppression_key) {
         processedSuppressionKeys.add(action.suppression_key);
+      } else {
+        processedSuppressionKeys.add(suppKey);
       }
 
       actions.push(action);

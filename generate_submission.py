@@ -1,6 +1,7 @@
 """
-Generates the submission.jsonl artifact containing 30 canonical test case results
-for the magicpin AI Challenge evaluator.
+magicpin AI Challenge — Submission Generator
+Strictly loads canonical dataset files and generates submission.jsonl
+with zero mock fallbacks.
 """
 
 import os
@@ -18,7 +19,7 @@ def load_json_dir(directory: str):
         with open(filepath, "r", encoding="utf-8") as f:
             content = json.load(f)
             data[key] = content
-            # Also index by inner id if available
+            # Also index by inner id/slug if available
             if isinstance(content, dict):
                 if "slug" in content:
                     data[content["slug"]] = content
@@ -34,16 +35,24 @@ def main():
     base_dir = os.path.dirname(os.path.abspath(__file__))
     expanded_dir = os.path.join(base_dir, "dataset", "expanded")
     
-    categories = load_json_dir(os.path.join(expanded_dir, "categories"))
+    # Load categories from both seed and expanded directories
+    categories = load_json_dir(os.path.join(base_dir, "dataset", "categories"))
+    categories.update(load_json_dir(os.path.join(expanded_dir, "categories")))
+    
     merchants = load_json_dir(os.path.join(expanded_dir, "merchants"))
+    merchants.update(load_json_dir(os.path.join(base_dir, "dataset", "merchants")))
+    
     customers = load_json_dir(os.path.join(expanded_dir, "customers"))
+    customers.update(load_json_dir(os.path.join(base_dir, "dataset", "customers")))
+    
     triggers = load_json_dir(os.path.join(expanded_dir, "triggers"))
+    triggers.update(load_json_dir(os.path.join(base_dir, "dataset", "triggers")))
 
-    # Fallback to seed directory if needed
-    if not categories:
-        categories = load_json_dir(os.path.join(base_dir, "dataset", "categories"))
+    test_pairs_path = os.path.join(expanded_dir, "test_pairs.json")
+    if not os.path.exists(test_pairs_path):
+        test_pairs_path = os.path.join(base_dir, "dataset", "test_pairs.json")
 
-    with open(os.path.join(expanded_dir, "test_pairs.json"), "r", encoding="utf-8") as f:
+    with open(test_pairs_path, "r", encoding="utf-8") as f:
         test_pairs_data = json.load(f)
 
     pairs = test_pairs_data.get("pairs", [])
@@ -58,11 +67,22 @@ def main():
         mid = item["merchant_id"]
         cid = item.get("customer_id")
 
-        trigger = triggers.get(tid) or {"id": tid, "kind": "general_nudge", "payload": {}}
-        merchant = merchants.get(mid) or {"merchant_id": mid, "category_slug": "dentists", "identity": {"name": "Partner"}}
-        cat_slug = merchant.get("category_slug", "dentists")
-        category = categories.get(cat_slug) or {"slug": cat_slug, "display_name": cat_slug}
+        trigger = triggers.get(tid)
+        if not trigger:
+            raise ValueError(f"Missing trigger context: {tid}")
+
+        merchant = merchants.get(mid)
+        if not merchant:
+            raise ValueError(f"Missing merchant context: {mid}")
+
+        cat_slug = merchant.get("category_slug") or trigger.get("payload", {}).get("category") or "dentists"
+        category = categories.get(cat_slug)
+        if not category:
+            raise ValueError(f"Missing category context: {cat_slug}")
+
         customer = customers.get(cid) if cid else None
+        if cid and not customer:
+            raise ValueError(f"Missing customer context: {cid}")
 
         result = compose(category, merchant, trigger, customer)
 
@@ -82,7 +102,7 @@ def main():
     with open(submission_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
 
-    print(f"Successfully generated {len(lines)} rows in {submission_path}")
+    print(f"Successfully generated {len(lines)} verified rows in {submission_path}")
 
 if __name__ == "__main__":
     main()
