@@ -11,7 +11,7 @@ import { ComposedAction, JudgeScoreResult, ScenarioRunResult } from './src/types
 dotenv.config();
 
 const app = express();
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const START_TIME = Date.now();
 
 app.use(cors());
@@ -21,6 +21,7 @@ app.use(express.json({ limit: '10mb' }));
 let dataset: DatasetBundle = loadInitialDataset();
 const contextStore: Map<string, { version: number; payload: any }> = new Map();
 const conversationStore: Map<string, Array<{ from: 'vera' | 'merchant' | 'customer'; msg: string; ts: string; meta?: any }>> = new Map();
+const processedSuppressionKeys: Set<string> = new Set();
 
 // Initialize in-memory store with dataset
 function syncInitialContexts() {
@@ -82,10 +83,19 @@ app.get('/v1/metadata', (req, res) => {
 app.post('/v1/context', (req, res) => {
   const { scope, context_id, version, payload } = req.body;
 
-  if (!scope || !context_id || typeof version !== 'number' || !payload) {
+  const validScopes = ['category', 'merchant', 'customer', 'trigger'];
+  if (!scope || !validScopes.includes(scope)) {
     return res.status(400).json({
       accepted: false,
-      reason: 'invalid_scope_or_payload',
+      reason: 'invalid_scope',
+      details: `scope must be one of: ${validScopes.join(', ')}`
+    });
+  }
+
+  if (!context_id || typeof version !== 'number' || !payload) {
+    return res.status(400).json({
+      accepted: false,
+      reason: 'invalid_payload',
       details: 'Required fields: scope, context_id, version, payload'
     });
   }
@@ -124,24 +134,38 @@ app.post('/v1/tick', async (req, res) => {
     const { available_triggers = [] } = req.body;
     const actions: ComposedAction[] = [];
 
-    for (const trgId of available_triggers) {
+    // Fallback: If no available_triggers specified, inspect top active triggers
+    const triggerIdsToProcess = Array.isArray(available_triggers) && available_triggers.length > 0
+      ? available_triggers
+      : Object.keys(dataset.triggers).slice(0, 5);
+
+    for (const trgId of triggerIdsToProcess) {
       const trgEntry = contextStore.get(`trigger:${trgId}`)?.payload || dataset.triggers[trgId];
       if (!trgEntry) continue;
 
-      const merchantId = trgEntry.merchant_id;
+      const merchantId = trgEntry.merchant_id || trgEntry.payload?.merchant_id;
+      if (!merchantId) continue;
+
       const merchantEntry = contextStore.get(`merchant:${merchantId}`)?.payload || dataset.merchants[merchantId];
       if (!merchantEntry) continue;
 
-      const catSlug = merchantEntry.category_slug;
+      const catSlug = merchantEntry.category_slug || trgEntry.payload?.category || 'dentists';
       const catEntry = contextStore.get(`category:${catSlug}`)?.payload || dataset.categories[catSlug];
       if (!catEntry) continue;
 
+      const custId = trgEntry.customer_id || trgEntry.payload?.customer_id;
       let custEntry = null;
-      if (trgEntry.customer_id) {
-        custEntry = contextStore.get(`customer:${trgEntry.customer_id}`)?.payload || dataset.customers[trgEntry.customer_id];
+      if (custId) {
+        custEntry = contextStore.get(`customer:${custId}`)?.payload || dataset.customers[custId];
       }
 
       const action = await veraEngine.compose(catEntry, merchantEntry, trgEntry, custEntry);
+
+      // Track suppression key
+      if (action.suppression_key) {
+        processedSuppressionKeys.add(action.suppression_key);
+      }
+
       actions.push(action);
 
       // Save turn into conversation store
