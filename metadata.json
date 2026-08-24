@@ -1,0 +1,6 @@
+{
+  "name": "magicpin Vera AI & Judge Platform",
+  "description": "Merchant AI Assistant (Vera) and interactive Judge Simulator for the magicpin AI Challenge with 4-context composition, live replay testing, and multi-turn WhatsApp simulation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
